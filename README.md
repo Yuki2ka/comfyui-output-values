@@ -127,9 +127,23 @@ input:
 
 The extension is loaded automatically from the `js/` folder. It does not
 change which sockets exist — disabling it (or deleting the folder) only
-restores the default top-aligned layout. It is compatible with both the
-legacy canvas and the Vue node renderer; in Vue mode the sockets keep their
-default positions.
+restores the default top-aligned layout.
+
+When a node has link-only inputs (for example four `STRING` inputs that bypass
+a widget), their value circles sit in the slot block on the same rows as the
+input circles. The node's regular outputs would then be drawn on top of the
+first of those circles, so the extension moves the regular outputs below the
+value circles — after the "bypass" circles and before the widget rows.
+
+### Nodes 2.0 (Vue nodes)
+
+The Vue node renderer ignores `slot.pos` and computes every socket position
+from its own body layout, so the alignment above only applies to the classic
+canvas. `docs/upstream/` contains a ready-to-submit patch for
+`ComfyUI_frontend` that teaches the Vue renderer the same rule (value outputs
+on their input row, regular outputs after them). Until that change lands
+upstream, Nodes 2.0 keeps the sockets in the default top-right column — the
+values still work, only the layout is not row-aligned.
 
 ## Configuration
 

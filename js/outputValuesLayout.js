@@ -131,6 +131,9 @@ function positionValueOutputs(node, pairs, height, measure) {
   }
 }
 
+/** Regular outputs whose position this module owns (and may therefore reset). */
+const repositionedOutputs = new WeakSet()
+
 /**
  * Build a drop-in replacement for ``LGraphNode.arrange()`` that positions the
  * value outputs after litegraph has laid out the widgets.
@@ -139,6 +142,11 @@ function positionValueOutputs(node, pairs, height, measure) {
  * starts.  If the value outputs were already sitting on widget rows at that
  * point they would push the widgets down on every frame, so their position is
  * cleared for the measurement and restored afterwards.
+ *
+ * A value output that mirrors a *plain* (non-widget) input sits in the slot
+ * block, on the same row as the node's own outputs.  Those regular outputs are
+ * moved below the value outputs so that the two columns do not overlap; they
+ * end up after the value circles and before the widget rows.
  *
  * @param {Function} original the node's ``arrange`` method
  * @param {{getSlotHeight?: Function, measure?: Function}} [options]
@@ -155,7 +163,43 @@ export function createArrangeHook(original, options = {}) {
   const measure = options.measure || (() => {})
 
   return function arrangeWithValueOutputs(...args) {
-    const pairs = collectValueOutputs(this.outputs, this.inputs)
+    const node = this
+    const pairs = collectValueOutputs(node.outputs, node.inputs)
+
+    const pairOutputs = new Set(pairs.map((pair) => pair.output))
+    const regularOutputs = (node.outputs || []).filter(
+      (output) => output && !pairOutputs.has(output)
+    )
+
+    // Rows of the value outputs that live in the slot block (i.e. the ones
+    // mirroring a plain input rather than a widget).
+    const slotBlockRows = pairs
+      .filter((pair) => !node.inputs?.[pair.inputIndex]?.widget)
+      .map((pair) => inputCenterY(node, pair.inputIndex))
+      .filter((y) => Number.isFinite(y))
+
+    // Never touch an output whose position the node itself defined.
+    const movableOutputs = regularOutputs.filter(
+      (output) => !output.pos || repositionedOutputs.has(output)
+    )
+
+    if (slotBlockRows.length && movableOutputs.length && node.size) {
+      const height = getSlotHeight()
+      const x = node.size[0] + 1 - height * 0.5
+      const firstRow = Math.max(...slotBlockRows) + height
+
+      movableOutputs.forEach((output, index) => {
+        output.pos = [x, firstRow + index * height]
+        repositionedOutputs.add(output)
+        measure(node, output)
+      })
+    } else {
+      for (const output of movableOutputs) {
+        if (!repositionedOutputs.has(output)) continue
+        output.pos = undefined
+        repositionedOutputs.delete(output)
+      }
+    }
 
     if (pairs.length) {
       for (const { output } of pairs) {

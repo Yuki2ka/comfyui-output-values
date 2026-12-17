@@ -210,3 +210,164 @@ test('arrange hook leaves the result and arguments untouched', async () => {
   assert.equal(hook.call(node, 21), 42)
   assert.equal(node.outputs[0].pos, undefined)
 })
+
+test('moves regular outputs below value outputs that sit in the slot block', async () => {
+  const { createArrangeHook } = await import('../../js/outputValuesLayout.js')
+
+  const node = {
+    pos: [0, 0],
+    size: [300, 200],
+    // Four link-only ("bypass") inputs, no widgets.
+    inputs: [
+      { name: 'text1', type: 'STRING' },
+      { name: 'text2', type: 'STRING' },
+      { name: 'text3', type: 'STRING' },
+      { name: 'text4', type: 'STRING' }
+    ],
+    outputs: [
+      { name: 'STRING', type: 'STRING' },
+      { name: 'text1', type: 'STRING' },
+      { name: 'text2', type: 'STRING' },
+      { name: 'text3', type: 'STRING' },
+      { name: 'text4', type: 'STRING' }
+    ],
+    getInputPos: (index) => [10, (index + 0.7) * 20]
+  }
+
+  const measured = []
+  const hook = createArrangeHook(() => {}, {
+    getSlotHeight: () => 20,
+    measure: (n, slot) => measured.push(slot)
+  })
+
+  hook.call(node)
+
+  // The regular output moves below the four value circles (row 4 ends at 74).
+  assert.deepEqual(node.outputs[0].pos, [291, 94])
+  // The value outputs line up with their input circles.
+  assert.deepEqual(node.outputs[1].pos, [291, 14])
+  assert.deepEqual(node.outputs[4].pos, [291, 74])
+  // The moved regular output keeps a rendered bounding box of its own.
+  assert.ok(measured.includes(node.outputs[0]))
+})
+
+test('leaves regular outputs alone when the value outputs sit on widget rows', async () => {
+  const { createArrangeHook } = await import('../../js/outputValuesLayout.js')
+
+  const node = {
+    pos: [0, 0],
+    size: [300, 200],
+    inputs: [
+      { name: 'model', type: 'MODEL' },
+      { name: 'lora_name', type: 'COMBO', widget: { name: 'lora_name' } }
+    ],
+    outputs: [
+      { name: 'MODEL', type: 'MODEL' },
+      { name: 'lora_name', type: 'STRING,COMBO' }
+    ]
+  }
+
+  const hook = createArrangeHook(() => {})
+  hook.call(node)
+
+  assert.equal(node.outputs[0].pos, undefined)
+})
+
+test('does not move a regular output whose position the node defined', async () => {
+  const { createArrangeHook } = await import('../../js/outputValuesLayout.js')
+
+  const node = {
+    pos: [0, 0],
+    size: [300, 200],
+    inputs: [{ name: 'text', type: 'STRING' }],
+    outputs: [
+      { name: 'STRING', type: 'STRING', pos: [291, 500] },
+      { name: 'text', type: 'STRING' }
+    ],
+    getInputPos: () => [10, 14]
+  }
+
+  const hook = createArrangeHook(() => {})
+  hook.call(node)
+
+  assert.deepEqual(node.outputs[0].pos, [291, 500])
+  assert.deepEqual(node.outputs[1].pos, [291, 14])
+})
+
+test('resets a regular output it moved when the value outputs disappear', async () => {
+  const { createArrangeHook } = await import('../../js/outputValuesLayout.js')
+
+  const node = {
+    pos: [0, 0],
+    size: [300, 200],
+    inputs: [{ name: 'text', type: 'STRING' }],
+    outputs: [
+      { name: 'STRING', type: 'STRING' },
+      { name: 'text', type: 'STRING' }
+    ],
+    getInputPos: () => [10, 14]
+  }
+
+  const hook = createArrangeHook(() => {})
+  hook.call(node)
+  assert.deepEqual(node.outputs[0].pos, [291, 34])
+
+  // The backend no longer adds the value output (e.g. the node was disabled).
+  node.outputs.pop()
+  node.inputs.pop()
+  hook.call(node)
+
+  assert.equal(node.outputs[0].pos, undefined)
+})
+
+test('keeps the widget area stable across frames', async () => {
+  const { createArrangeHook } = await import(
+    '../../js/outputValuesLayout.js'
+  )
+
+  const node = {
+    pos: [0, 0],
+    size: [300, 200],
+    inputs: [
+      { name: 'text1', type: 'STRING' },
+      { name: 'text2', type: 'STRING' },
+      { name: 'text3', type: 'STRING' },
+      { name: 'text4', type: 'STRING' }
+    ],
+    outputs: [
+      { name: 'STRING', type: 'STRING' },
+      { name: 'text1', type: 'STRING' },
+      { name: 'text2', type: 'STRING' },
+      { name: 'text3', type: 'STRING' },
+      { name: 'text4', type: 'STRING' }
+    ],
+    getInputPos: (index) => [10, (index + 0.7) * 20]
+  }
+
+  // Simplified version of litegraph's slot measurement: outputs with a
+  // position are measured there, the rest stack from the top.
+  function measureOnly() {
+    const stacked = this.outputs.filter((output) => !output.pos)
+    let bottom = 0
+    for (const output of this.outputs) {
+      const y = output.pos
+        ? output.pos[1]
+        : (stacked.indexOf(output) + 0.7) * 20
+      bottom = Math.max(bottom, y + 10)
+    }
+    for (const [index, input] of this.inputs.entries()) {
+      if (!input.widget) bottom = Math.max(bottom, (index + 0.7) * 20 + 10)
+    }
+    this.widgetStart = bottom
+  }
+
+  const hook = createArrangeHook(measureOnly, { getSlotHeight: () => 20 })
+
+  hook.call(node)
+  const firstFrame = node.widgetStart
+  hook.call(node)
+
+  assert.equal(node.widgetStart, firstFrame)
+  // Row 5: below the four value circles and above the widget rows.
+  assert.equal(node.widgetStart, 104)
+})
