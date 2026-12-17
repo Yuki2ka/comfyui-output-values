@@ -124,6 +124,35 @@ Yes. A custom node package can:
 
 No ComfyUI source changes are needed.
 
+### 2.6 Output socket layout
+
+The backend can add sockets, but it cannot decide where the frontend draws
+them.  Litegraph stacks all output sockets at the top of the node body
+(`calculateOutputSlotPos`), which places the value sockets far away from the
+inputs they mirror.
+
+The frontend does, however, support an explicit per-slot position: both input
+and output slots accept a `pos` property in node-local coordinates, and
+`calculateOutputSlotPos` returns it unchanged when present.  The same
+mechanism is used by the frontend itself to align widget-backed *input* slots
+with their widget row (`_arrangeWidgetInputSlots`).
+
+The bundled JavaScript extension therefore wraps `LGraphNode.arrange()`:
+
+1. clear the position of the trailing value outputs, so the widget layout is
+   computed exactly as without the extension (otherwise the value outputs
+   would push the widgets down a little further on every frame);
+2. run the original `arrange()`, which lays out the widgets and positions the
+   widget input slots;
+3. move each value output to the vertical centre of its input — the widget row
+   for widget inputs, the input circle for link-only inputs — and re-measure
+   the slot so the drawn circle and the link endpoint agree.
+
+The value outputs are identified without any extra backend metadata: they are
+the contiguous tail of `outputs` whose names are derived from input names
+(`name`, or `name_2`, `name_3`, … when the name was already taken).  Regular
+outputs that merely share a name with an input are not touched.
+
 ## 3. Alternatives considered
 
 ### A. Fork ComfyUI / patch the core (rejected)
@@ -154,6 +183,9 @@ and requires no frontend changes.
 
 ```
 __init__.py                  ComfyUI entry point: NODE_CLASS_MAPPINGS + bootstrap
+js/
+├── output_values.js         socket layout extension (arrange() wrapper)
+└── outputValuesLayout.js    pure helpers that pair value outputs with inputs
 output_values/
 ├── config.py                output_values.json + environment variables
 ├── patcher.py               V1 patcher, V3 patcher, patch_all, late-load hook
@@ -166,6 +198,8 @@ tests/
 ├── test_late_load.py        patch_all + late custom-node loading
 ├── test_config.py           configuration loading
 ├── test_types.py            ComboValue behaviour
+├── test_entrypoint.py       the ComfyUI entry point
+├── js/layout.test.mjs       value-output/input pairing (Node)
 └── test_integration_comfyui.py  runs against a real ComfyUI when available
 ```
 
@@ -202,6 +236,7 @@ Custom node folders are loaded alphabetically. This package sorts as
 | 5. Configuration | done | `output_values.json`, environment variables, include/exclude/type filters |
 | 6. Tests | done | fakes for both APIs, contract tests, optional real-ComfyUI integration test |
 | 7. Documentation | done | README, development plan, API-format example |
+| 8. Socket layout | done | JavaScript extension that aligns each value output with its input row |
 
 ## 6. Risks and mitigations
 
@@ -220,6 +255,9 @@ Custom node folders are loaded alphabetically. This package sorts as
 
 * **Unit tests with fakes** — the V1 and V3 contracts are reproduced with
   lightweight classes, so the suite runs in a plain checkout.
+* **Layout tests** — the JavaScript name matching (which trailing outputs are
+  value outputs, and which input each one belongs to) is covered by
+  `tests/js/layout.test.mjs`, runnable with `node --test`.
 * **Contract tests** — the `/object_info`-shaped payload is checked for
   consistent lengths and JSON serialisability, and the union socket type is
   checked against a replica of `LiteGraph.isValidConnection`.

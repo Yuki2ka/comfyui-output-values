@@ -27,6 +27,10 @@ __version__ = "0.1.0"
 NODE_CLASS_MAPPINGS: dict = {}
 NODE_DISPLAY_NAME_MAPPINGS: dict = {}
 
+# Served at /extensions/comfyui-output-values/ by ComfyUI.  The JavaScript
+# only improves the socket layout; the backend feature works without it.
+WEB_DIRECTORY = "./js"
+
 _LOG = logging.getLogger("comfyui-output-values")
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 

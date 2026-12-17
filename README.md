@@ -8,13 +8,17 @@ input, carrying the value that the node received on that input.
 
 ```
                      ┌────────────────────────┐
-        model ───────►│                        │──────► MODEL
-        clip ────────►│       Load LoRA        │──────► CLIP
-                     │                        │──────► lora_name        ← new
-                     │  lora_name  abc.safet. │──────► strength_model   ← new
-                     │  strength   1.0        │──────► strength_clip    ← new
+        model ───────►│  model                 │
+        clip ────────►│  clip                  │
+                     │       Load LoRA        │
+                     │  lora_name  abc.safet. │──────► lora_name        ← new
+                     │  strength_model  1.0   │──────► strength_model   ← new
+                     │  strength_clip  1.0    │──────► strength_clip    ← new
                      └────────────────────────┘
 ```
+
+Each new circle sits on the row of the input it mirrors, on the right-hand
+side of the panel.
 
 The example from the feature request: load `abc.safetensors` with *Load LoRA*
 and use that file name as the output file name of *Save Image*. Connect the
@@ -38,9 +42,9 @@ appending to both sides in the same order:
    nodes), and
 2. append the corresponding input value to the node's return value.
 
-No ComfyUI source modification and no JavaScript extension are required. The
-extra sockets appear automatically because the frontend reads them from
-`/object_info`.
+No ComfyUI source modification is required. The extra sockets appear
+automatically because the frontend reads them from `/object_info`; a small
+JavaScript extension (included) only positions them next to their inputs.
 
 ## Installation
 
@@ -61,9 +65,9 @@ beyond ComfyUI itself.
 ## Usage
 
 1. Add a node, for example **Load LoRA**.
-2. Look at the right side of the node: below the regular `MODEL` / `CLIP`
-   outputs there are new sockets named after the node's inputs — `lora_name`,
-   `strength_model`, `strength_clip`.
+2. Look at the right side of the node: next to each widget row there is a new
+   socket named after that input — `lora_name`, `strength_model`,
+   `strength_clip`.
 3. Drag a link from the `lora_name` socket to the `filename_prefix` input of
    **Save Image**.
 
@@ -110,6 +114,23 @@ Outputs are appended in input order, after the node's regular outputs. If an
 input name collides with an existing output name, a numeric suffix is added
 (`name_2`, `name_3`, …).
 
+## Socket layout
+
+By default Litegraph stacks all output sockets at the top of the node body,
+which puts the value sockets far away from the inputs they belong to. The
+included JavaScript extension moves every value output to the row of its
+input:
+
+* for a widget input, the circle is vertically centred on the widget;
+* for a link-only input (`forceInput`), the circle is centred on the input
+  circle.
+
+The extension is loaded automatically from the `js/` folder. It does not
+change which sockets exist — disabling it (or deleting the folder) only
+restores the default top-aligned layout. It is compatible with both the
+legacy canvas and the Vue node renderer; in Vue mode the sockets keep their
+default positions.
+
 ## Configuration
 
 Create `output_values.json` next to the custom node's `__init__.py`:
@@ -142,11 +163,15 @@ Environment variables override the file:
 ## How it works
 
 ```
-output_values/
-├── __init__.py     public API
-├── config.py       output_values.json + environment variables
-├── patcher.py      the actual patching logic
-└── types.py        ComboValue (a union socket type)
+├── __init__.py          ComfyUI entry point (NODE_CLASS_MAPPINGS, WEB_DIRECTORY)
+├── js/
+│   ├── output_values.js       socket layout extension
+│   └── outputValuesLayout.js  pure name-matching helpers
+└── output_values/
+    ├── __init__.py      public API
+    ├── config.py        output_values.json + environment variables
+    ├── patcher.py       the actual patching logic
+    └── types.py         ComboValue (a union socket type)
 ```
 
 `patcher.py` handles both node APIs:
@@ -186,11 +211,12 @@ installations where the V3 API is unavailable.
 
 ```bash
 python -m pytest
+node --test tests/js/layout.test.mjs
 ```
 
-The test-suite uses lightweight fakes for both node APIs, so it runs without a
-ComfyUI installation. `tests/test_integration_comfyui.py` additionally runs
-against a real ComfyUI checkout when one is importable.
+The Python test-suite uses lightweight fakes for both node APIs, so it runs
+without a ComfyUI installation. `tests/test_integration_comfyui.py`
+additionally runs against a real ComfyUI checkout when one is importable.
 
 See [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md) for the investigation
 that led to this design, the alternatives that were considered, and the
