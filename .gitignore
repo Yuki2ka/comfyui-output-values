@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ComfyUI Output Values
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/

@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "comfyui-output-values"
+version = "0.1.0"
+description = "ComfyUI custom node that exposes every node's widget values as output sockets."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "Yuki2ka" }]
+keywords = ["comfyui", "comfyui-custom-node", "comfyui-node", "outputs", "widgets"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Multimedia :: Graphics",
+]
+
+[project.urls]
+Repository = "https://github.com/Yuki2ka/comfyui-output-values"
+Issues = "https://github.com/Yuki2ka/comfyui-output-values/issues"
+
+[tool.setuptools]
+packages = ["output_values"]
+
+[tool.comfy]
+PublisherId = "yuki2ka"
+DisplayName = "Output Values"
+Icon = ""
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --import-mode=importlib"
