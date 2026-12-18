@@ -97,8 +97,11 @@ def test_subclass_does_not_double_append():
     assert _patch(parent) is True
     assert _patch(child) is True
 
+    assert child._RETURN_TYPES == ["MODEL", "STRING,COMBO", "INT", "STRING"]
+    assert child._RETURN_NAMES == ["model", "name", "count", "note"]
     info = child.GET_NODE_INFO_V1()
     assert info["output"] == ["MODEL", "STRING,COMBO", "INT", "STRING"]
+    assert info["output_name"] == ["model", "name", "count", "note"]
     assert child.EXECUTE_NORMALIZED(model="m", name="a", count=1, note="").result == (
         "m",
         "a",

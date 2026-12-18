@@ -40,7 +40,19 @@ PRIMITIVE_TYPES = ("INT", "FLOAT", "STRING", "BOOLEAN")
 COMBO_TYPE = "COMBO"
 
 _PATCHED_FLAG = "_output_values_patched"
+_ORIGINAL_METADATA_FLAG = "_output_values_original_metadata"
 _HOOK_FLAG = "_output_values_load_hook"
+_MISSING = object()
+
+# V1 nodes commonly inherit these attributes from a parent class.  Keep the
+# pre-patch values so that patching a parent does not change what a subclass
+# considers its own original outputs.
+_V1_METADATA_KEYS = (
+    "RETURN_TYPES",
+    "RETURN_NAMES",
+    "OUTPUT_TOOLTIPS",
+    "OUTPUT_IS_LIST",
+)
 
 try:  # ComfyUI >= 0.3 ships the V3 node API.
     from comfy_api.internal import _ComfyNodeInternal as _V3_BASE
@@ -188,6 +200,50 @@ def iter_extras(
 # ---------------------------------------------------------------------------
 # Helpers shared by the V1 and V3 patchers
 # ---------------------------------------------------------------------------
+
+
+def _original_attr(cls: type, name: str) -> Any:
+    """Read an attribute without seeing another class's patched value.
+
+    A subclass can override ``RETURN_TYPES`` while inheriting ``RETURN_NAMES``
+    and ``OUTPUT_TOOLTIPS``.  Once a parent has been patched, a normal
+    ``getattr`` on that subclass returns the parent's *extended* metadata.
+    Walking the MRO and using the snapshot saved by each patched class avoids
+    mixing those two generations of metadata.
+    """
+
+    for klass in cls.__mro__:
+        namespace = klass.__dict__
+        if namespace.get(_PATCHED_FLAG):
+            original = namespace.get(_ORIGINAL_METADATA_FLAG)
+            if original is not None:
+                value = original.get(name, _MISSING)
+                if value is not _MISSING:
+                    return value
+            # Do not leak a patched attribute from a class for which no
+            # snapshot is available.  Continue looking for an unpatched base.
+            continue
+        if name in namespace:
+            return namespace[name]
+    return _MISSING
+
+
+def _fit_metadata(
+    values: Iterable[Any], length: int, default: Any
+) -> tuple[Any, ...]:
+    """Make inherited output metadata line up with the original output types."""
+
+    result = list(values)[:length]
+    result.extend(default for _ in range(length - len(result)))
+    return tuple(result)
+
+
+def _fit_names(names: Iterable[Any], types: Sequence[Any]) -> tuple[str, ...]:
+    """Fit inherited output names to types, padding missing names by type."""
+
+    result = [str(name) for name in names][: len(types)]
+    result.extend(str(name) for name in types[len(result) :])
+    return tuple(result)
 
 
 def _is_v3(cls: type) -> bool:
@@ -343,13 +399,47 @@ def _wrap_v1_function(cls: type, keys: Sequence[str]) -> bool:
 
 
 def patch_v1_node(cls: type, extras: Sequence[ExtraOutput]) -> bool:
-    """Append value outputs to a legacy node class."""
+    """Append value outputs to a legacy node class.
 
-    existing_types = tuple(getattr(cls, "RETURN_TYPES", ()) or ())
-    existing_names = getattr(cls, "RETURN_NAMES", None)
-    if existing_names is None:
-        existing_names = existing_types
-    existing_names = tuple(str(name) for name in existing_names)
+    Read all metadata through :func:`_original_attr`.  In particular, a child
+    may have its own ``RETURN_TYPES`` but inherit a parent's already patched
+    ``RETURN_NAMES`` and ``OUTPUT_TOOLTIPS``.  Using ordinary ``getattr`` for
+    those attributes produces different lengths and shifts every later value.
+    """
+
+    original_metadata = {
+        key: _original_attr(cls, key) for key in _V1_METADATA_KEYS
+    }
+    # Save the effective pre-patch values for subclasses patched later.  The
+    # snapshot includes inherited values, not just attributes in cls.__dict__.
+    setattr(cls, _ORIGINAL_METADATA_FLAG, original_metadata)
+
+    types_value = original_metadata["RETURN_TYPES"]
+    existing_types = (
+        tuple(types_value)
+        if types_value is not _MISSING and types_value is not None
+        else ()
+    )
+
+    names_value = original_metadata["RETURN_NAMES"]
+    if names_value is _MISSING or names_value is None:
+        existing_names = tuple(str(name) for name in existing_types)
+    else:
+        existing_names = _fit_names(names_value, existing_types)
+
+    tooltips_value = original_metadata["OUTPUT_TOOLTIPS"]
+    if tooltips_value is _MISSING or tooltips_value is None:
+        existing_tooltips = (None,) * len(existing_types)
+    else:
+        existing_tooltips = _fit_metadata(
+            tooltips_value, len(existing_types), None
+        )
+
+    list_value = original_metadata["OUTPUT_IS_LIST"]
+    if list_value is _MISSING or list_value is None:
+        existing_is_list = (False,) * len(existing_types)
+    else:
+        existing_is_list = _fit_metadata(list_value, len(existing_types), False)
 
     used = set(existing_names)
     named_extras = []
@@ -363,12 +453,20 @@ def patch_v1_node(cls: type, extras: Sequence[ExtraOutput]) -> bool:
         extra.output_name for extra in named_extras
     )
 
-    if getattr(cls, "OUTPUT_TOOLTIPS", None) is not None:
-        cls.OUTPUT_TOOLTIPS = tuple(cls.OUTPUT_TOOLTIPS) + tuple(
+    # Preserve ComfyUI's optional-attribute behaviour, but do not leave an
+    # inherited patched attribute in place when the child needs its own copy.
+    if (
+        getattr(cls, "OUTPUT_TOOLTIPS", None) is not None
+        or tooltips_value is not _MISSING
+    ):
+        cls.OUTPUT_TOOLTIPS = existing_tooltips + tuple(
             extra.tooltip for extra in extras
         )
-    if getattr(cls, "OUTPUT_IS_LIST", None) is not None:
-        cls.OUTPUT_IS_LIST = tuple(cls.OUTPUT_IS_LIST) + tuple(
+    if (
+        getattr(cls, "OUTPUT_IS_LIST", None) is not None
+        or list_value is not _MISSING
+    ):
+        cls.OUTPUT_IS_LIST = existing_is_list + tuple(
             extra.is_list for extra in extras
         )
     elif any(extra.is_list for extra in extras):
@@ -485,18 +583,51 @@ def _wrap_v3_info(cls: type) -> bool:
 def patch_v3_node(cls: type, extras: Sequence[ExtraOutput]) -> bool:
     """Append value outputs to a V3 (``comfy_api``) node class."""
 
+    # ComfyUI's GET_SCHEMA() only materialises these attributes when
+    # ``_RETURN_TYPES is None``.  A subclass of an already patched node can
+    # therefore inherit the parent's extended cache.  Clear our own copy first
+    # so GET_SCHEMA() derives the outputs from this class's schema instead.
+    schema_attrs = (
+        "_RETURN_TYPES",
+        "_RETURN_NAMES",
+        "_OUTPUT_IS_LIST",
+        "_OUTPUT_TOOLTIPS",
+    )
+    previous = {key: cls.__dict__.get(key, _MISSING) for key in schema_attrs}
     try:
-        # Materialise the schema-derived class attributes on this exact class.
+        for key in schema_attrs:
+            setattr(cls, key, None)
         cls.GET_SCHEMA()
     except Exception:
+        for key, value in previous.items():
+            if value is _MISSING:
+                if key in cls.__dict__:
+                    delattr(cls, key)
+            else:
+                setattr(cls, key, value)
         LOG.exception(
             "Output Values: could not read the schema of %s",
             getattr(cls, "__name__", cls),
         )
         return False
 
-    existing_types = list(getattr(cls, "_RETURN_TYPES", None) or ())
-    existing_names = [str(name) for name in (getattr(cls, "_RETURN_NAMES", None) or ())]
+    # Read only this class's materialised values; getattr could still find a
+    # patched parent if a custom GET_SCHEMA implementation is incomplete.
+    types_value = cls.__dict__.get("_RETURN_TYPES")
+    existing_types = list(types_value or ())
+    names_value = cls.__dict__.get("_RETURN_NAMES")
+    if names_value is None:
+        existing_names = [str(name) for name in existing_types]
+    else:
+        existing_names = list(_fit_names(names_value, existing_types))
+    is_list_value = cls.__dict__.get("_OUTPUT_IS_LIST")
+    existing_is_list = list(
+        _fit_metadata(is_list_value or (), len(existing_types), False)
+    )
+    tooltips_value = cls.__dict__.get("_OUTPUT_TOOLTIPS")
+    existing_tooltips = list(
+        _fit_metadata(tooltips_value or (), len(existing_types), None)
+    )
 
     used = set(existing_names)
     named_extras = []
@@ -507,12 +638,8 @@ def patch_v3_node(cls: type, extras: Sequence[ExtraOutput]) -> bool:
 
     cls._RETURN_TYPES = existing_types + [extra.output_type for extra in extras]
     cls._RETURN_NAMES = existing_names + [extra.output_name for extra in named_extras]
-    cls._OUTPUT_IS_LIST = list(getattr(cls, "_OUTPUT_IS_LIST", None) or ()) + [
-        extra.is_list for extra in extras
-    ]
-    cls._OUTPUT_TOOLTIPS = list(getattr(cls, "_OUTPUT_TOOLTIPS", None) or ()) + [
-        extra.tooltip for extra in extras
-    ]
+    cls._OUTPUT_IS_LIST = existing_is_list + [extra.is_list for extra in extras]
+    cls._OUTPUT_TOOLTIPS = existing_tooltips + [extra.tooltip for extra in extras]
     # ``GET_NODE_INFO_V1`` rebuilds its payload from the schema on every call,
     # so the extra outputs are stored on the class and appended by the wrapper.
     cls._output_values_extras = named_extras

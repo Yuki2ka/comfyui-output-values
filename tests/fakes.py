@@ -102,13 +102,16 @@ class FakeV3Base:
     @classmethod
     def GET_SCHEMA(cls):
         # Like the real implementation, the info payload is rebuilt from the
-        # schema, while execution uses the derived class attributes.
+        # schema, while execution uses the derived class attributes.  The
+        # output cache is only populated when it is None; this matters when a
+        # subclass inherits an already patched parent's cache.
         cls._SCHEMA_TYPES = ["MODEL"]
         cls._SCHEMA_NAMES = ["model"]
-        cls._RETURN_TYPES = ["MODEL"]
-        cls._RETURN_NAMES = ["model"]
-        cls._OUTPUT_IS_LIST = [False]
-        cls._OUTPUT_TOOLTIPS = [None]
+        if cls._RETURN_TYPES is None:
+            cls._RETURN_TYPES = ["MODEL"]
+            cls._RETURN_NAMES = ["model"]
+            cls._OUTPUT_IS_LIST = [False]
+            cls._OUTPUT_TOOLTIPS = [None]
         cls.SCHEMA = object()
         return cls.SCHEMA
 

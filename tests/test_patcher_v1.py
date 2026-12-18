@@ -225,6 +225,14 @@ def test_subclass_with_inherited_function_is_patched():
     assert _patch(parent) is True
     assert _patch(child) is True
     # Both classes have their own wrapper; the child does not double-append.
+    assert child.RETURN_TYPES == (
+        "MODEL",
+        "STRING,COMBO",
+        "FLOAT",
+        "BOOLEAN",
+        "STRING",
+    )
+    assert len(child.RETURN_TYPES) == len(child.RETURN_NAMES)
     assert child().run(
         model="m",
         lora_name="a",
@@ -293,3 +301,72 @@ def test_execution_side_indexing_matches_the_declared_outputs():
     assert outputs[0] == ["m"]
     assert outputs[1] == ["a"]
     assert outputs[2] == [1.0]
+
+
+def test_lora_loader_subclass_does_not_mix_patched_parent_metadata():
+    """Regression for ComfyUI's LoraLoaderModelOnly inheritance pattern."""
+
+    class LoraLoader:
+        @classmethod
+        def INPUT_TYPES(cls):
+            return {
+                "required": {
+                    "model": ("MODEL", {}),
+                    "clip": ("CLIP", {}),
+                    "lora_name": (["a.safetensors"], {}),
+                    "strength_model": ("FLOAT", {}),
+                    "strength_clip": ("FLOAT", {}),
+                }
+            }
+
+        RETURN_TYPES = ("MODEL", "CLIP")
+        OUTPUT_TOOLTIPS = ("modified model", "modified clip")
+        FUNCTION = "load_lora"
+
+        def load_lora(self, model, clip, lora_name, strength_model, strength_clip):
+            return (model, clip)
+
+    class LoraLoaderModelOnly(LoraLoader):
+        @classmethod
+        def INPUT_TYPES(cls):
+            return {
+                "required": {
+                    "model": ("MODEL", {}),
+                    "lora_name": (["a.safetensors"], {}),
+                    "strength_model": ("FLOAT", {}),
+                }
+            }
+
+        RETURN_TYPES = ("MODEL",)
+        FUNCTION = "load_lora_model_only"
+
+        def load_lora_model_only(self, model, lora_name, strength_model):
+            return (self.load_lora(model, None, lora_name, strength_model, 0)[0],)
+
+    assert _patch(LoraLoader) is True
+    assert _patch(LoraLoaderModelOnly) is True
+
+    # The child declares one regular output, not the parent's five outputs.
+    assert LoraLoaderModelOnly.RETURN_TYPES == (
+        "MODEL",
+        "STRING,COMBO",
+        "FLOAT",
+    )
+    assert LoraLoaderModelOnly.RETURN_NAMES == (
+        "MODEL",
+        "lora_name",
+        "strength_model",
+    )
+    assert LoraLoaderModelOnly.OUTPUT_TOOLTIPS == (
+        "modified model",
+        "Value of the 'lora_name' input.",
+        "Value of the 'strength_model' input.",
+    )
+    info = _node_info(LoraLoaderModelOnly)
+    assert len(info["output"]) == len(info["output_name"])
+    assert len(info["output"]) == len(info["output_tooltips"])
+
+    result = LoraLoaderModelOnly().load_lora_model_only(
+        model="m", lora_name="a.safetensors", strength_model=0.5
+    )
+    assert result == ("m", "a.safetensors", 0.5)
