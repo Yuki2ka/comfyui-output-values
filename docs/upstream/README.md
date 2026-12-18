@@ -29,11 +29,48 @@ The patch is based on frontend `v1.62.3`.
 
 ## Applying it
 
-```bash
-git clone https://github.com/Comfy-Org/ComfyUI_frontend.git
+The patch changes the frontend **source** (`src/renderer/...`). A ComfyUI
+installation only ships the compiled frontend bundle, so `git apply` inside
+`C:\ComfyUI` (or any ComfyUI folder) cannot work — the files it patches do not
+exist there. The frontend has to be built (or served) from source once.
+
+### Option A — dev server (recommended for testing)
+
+Requires Git, Node.js and pnpm 11.3+ (the frontend declares Node.js
+`>=26.8.2`; a current LTS also runs Vite). No production build.
+
+```powershell
+# ComfyUI must be running on http://127.0.0.1:8188
+powershell -ExecutionPolicy Bypass -File .\docs\upstream\try-live.ps1
+```
+
+The script clones `Comfy-Org/ComfyUI_frontend` at `v1.62.3`, applies the
+patch, installs the JavaScript dependencies and starts Vite. Open the URL it
+prints (http://localhost:5173 by default); it proxies the API and WebSocket
+calls to ComfyUI. Linux/macOS: `./docs/upstream/try-live.sh`.
+
+### Option B — build once, use it as the frontend
+
+```powershell
+git clone --depth 1 --branch v1.62.3 https://github.com/Comfy-Org/ComfyUI_frontend.git
 cd ComfyUI_frontend
-git checkout v1.62.3
-git apply /path/to/vue-nodes-mirrored-output-rows.patch
+git apply ..\comfyui-output-values\docs\upstream\vue-nodes-mirrored-output-rows.patch
+pnpm install --frozen-lockfile
+pnpm build
+```
+
+Then start ComfyUI with the built directory as its frontend:
+
+```powershell
+python main.py --front-end-root C:\path\to\ComfyUI_frontend\dist
+```
+
+`--front-end-root` overrides the packaged frontend, so the normal installation
+is untouched; removing the argument restores the original frontend.
+
+### Verifying the patch
+
+```bash
 pnpm install --frozen-lockfile
 pnpm vitest run \
   src/renderer/extensions/vueNodes/layout/vueNodeBodyLayout.test.ts \

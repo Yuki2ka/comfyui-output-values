@@ -145,6 +145,11 @@ on their input row, regular outputs after them). Until that change lands
 upstream, Nodes 2.0 keeps the sockets in the default top-right column — the
 values still work, only the layout is not row-aligned.
 
+The patch changes the frontend *source*, so it cannot be applied inside a
+ComfyUI installation (which only ships the compiled bundle). To try it on a
+live system, run the patched frontend from source with
+`docs/upstream/try-live.ps1` (or build it once and pass `--front-end-root`).
+
 ## Configuration
 
 Create `output_values.json` next to the custom node's `__init__.py`:
