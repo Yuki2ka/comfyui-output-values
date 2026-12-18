@@ -1,0 +1,451 @@
+From a6b703ce32a2443033c93e6c98c359bf77b296f4 Mon Sep 17 00:00:00 2001
+From: Yuki2ka <yuki2ka@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 22:41:18 +0000
+Subject: [PATCH] feat(vue-nodes): anchor mirrored outputs on their input rows
+
+Node extensions can append one output per input to echo the value the node
+received.  In the Vue node renderer those outputs were always stacked in the
+slot block at the top of the node, far away from the input they mirror.
+
+Outputs named after an input are now:
+
+- anchored and rendered on the widget row when they mirror a widget input;
+- ordered before the node's regular outputs in the slot block when they
+  mirror a plain (link-only) input, so they line up with the input circles.
+
+The mapping is name based: an output mirrors an input when its name is the
+input name, optionally followed by a numeric suffix introduced when the name
+was already taken by a regular output.  Only such trailing outputs are
+affected; regular outputs keep their position.
+---
+ .../vueNodes/components/NodeSlots.vue         | 60 ++++++++++++++++---
+ .../vueNodes/components/NodeWidgets.vue       |  1 +
+ .../vueNodes/components/WidgetGrid.vue        | 60 ++++++++++++++++++-
+ .../vueNodes/layout/vueNodeBodyLayout.test.ts | 32 ++++++++++
+ .../vueNodes/layout/vueNodeBodyLayout.ts      | 12 +++-
+ .../vueNodes/utils/mirroredOutputs.test.ts    | 44 ++++++++++++++
+ .../vueNodes/utils/mirroredOutputs.ts         | 56 +++++++++++++++++
+ 7 files changed, 253 insertions(+), 12 deletions(-)
+ create mode 100644 src/renderer/extensions/vueNodes/utils/mirroredOutputs.test.ts
+ create mode 100644 src/renderer/extensions/vueNodes/utils/mirroredOutputs.ts
+
+diff --git a/src/renderer/extensions/vueNodes/components/NodeSlots.vue b/src/renderer/extensions/vueNodes/components/NodeSlots.vue
+index 46d9a33..9f587db 100644
+--- a/src/renderer/extensions/vueNodes/components/NodeSlots.vue
++++ b/src/renderer/extensions/vueNodes/components/NodeSlots.vue
+@@ -32,18 +32,18 @@
+     </div>
+ 
+     <div
+-      v-if="nodeData.outputs.length"
++      v-if="columnOutputs.length"
+       :class="cn('ml-auto flex min-w-0 flex-col', unifiedDotsClass)"
+     >
+       <OutputSlot
+-        v-for="(output, index) in nodeData.outputs"
+-        :key="`output-${output.name}-${index}`"
+-        :slot-data="output"
++        v-for="outputIndex in columnOutputs"
++        :key="`output-${nodeData.outputs[outputIndex]?.name}-${outputIndex}`"
++        :slot-data="nodeData.outputs[outputIndex]"
+         :dot-only="unified"
+         :node-type="nodeData?.type || ''"
+         :node-id="nodeData.id"
+-        :index="index"
+-        :connected="isOutputConnected(index)"
++        :index="outputIndex"
++        :connected="isOutputConnected(outputIndex)"
+       />
+     </div>
+   </div>
+@@ -64,6 +64,7 @@ import {
+   linkedWidgetedInputs,
+   nonWidgetedInputs
+ } from '@/renderer/extensions/vueNodes/utils/nodeDataUtils'
++import { mirroredOutputIndices } from '@/renderer/extensions/vueNodes/utils/mirroredOutputs'
+ import type { BodyItem } from '@/renderer/extensions/vueNodes/layout/vueNodeBodyLayout'
+ import { vueNodeBodyKey } from '@/renderer/extensions/vueNodes/layout/vueNodeBodyLayoutRegistry'
+ import { useApp } from '@/scripts/appInstance'
+@@ -148,6 +149,51 @@ const filteredInputs = computed(() => {
+ 
+ const body =
+   syncLayout && !unified ? inject(vueNodeBodyKey, undefined) : undefined
++
++/**
++ * Outputs that mirror a widget input are rendered on that widget's row by
++ * `WidgetGrid`, so they are left out of the slot block.
++ */
++const widgetRowOutputs = computed(
++  () =>
++    new Set(
++      [...mirroredOutputIndices(nodeData)]
++        .filter(([, inputIndex]) => nodeData.inputs[inputIndex]?.widget)
++        .map(([outputIndex]) => outputIndex)
++    )
++)
++
++/**
++ * Outputs of the slot block, ordered so that an output mirroring a plain input
++ * sits on that input's row; the node's regular outputs follow below them.
++ */
++const columnOutputs = computed<number[]>(() => {
++  const mirrored = mirroredOutputIndices(nodeData)
++  const aligned: number[] = []
++
++  for (const [filteredIndex, input] of filteredInputs.value.entries()) {
++    const inputIndex = getActualInputIndex(input, filteredIndex)
++    const outputIndex = [...mirrored].find(
++      ([, index]) => index === inputIndex
++    )?.[0]
++    if (
++      outputIndex !== undefined &&
++      !widgetRowOutputs.value.has(outputIndex) &&
++      !aligned.includes(outputIndex)
++    ) {
++      aligned.push(outputIndex)
++    }
++  }
++
++  const rest = nodeData.outputs
++    .map((_, index) => index)
++    .filter(
++      (index) =>
++        !aligned.includes(index) && !widgetRowOutputs.value.has(index)
++    )
++  return [...aligned, ...rest]
++})
++
+ function slotItems(): BodyItem[] {
+   return [
+     {
+@@ -155,7 +201,7 @@ function slotItems(): BodyItem[] {
+       inputs: filteredInputs.value.map((input, index) =>
+         getActualInputIndex(input, index)
+       ),
+-      outputs: [...nodeData.outputs.keys()]
++      outputs: columnOutputs.value
+     }
+   ]
+ }
+diff --git a/src/renderer/extensions/vueNodes/components/NodeWidgets.vue b/src/renderer/extensions/vueNodes/components/NodeWidgets.vue
+index 88b540c..1d54a82 100644
+--- a/src/renderer/extensions/vueNodes/components/NodeWidgets.vue
++++ b/src/renderer/extensions/vueNodes/components/NodeWidgets.vue
+@@ -7,6 +7,7 @@
+     v-bind="widgetModel"
+     :node-id="nodeData?.id"
+     :node-title="nodeData?.title"
++    :node-data="nodeData"
+     :class="
+       shouldHandleNodePointerEvents
+         ? 'pointer-events-auto'
+diff --git a/src/renderer/extensions/vueNodes/components/WidgetGrid.vue b/src/renderer/extensions/vueNodes/components/WidgetGrid.vue
+index 5c2bc50..fbdf411 100644
+--- a/src/renderer/extensions/vueNodes/components/WidgetGrid.vue
++++ b/src/renderer/extensions/vueNodes/components/WidgetGrid.vue
+@@ -27,7 +27,7 @@
+           :style="row.style"
+           :class="
+             cn(
+-              'group relative mr-3 grid grid-cols-[min-content_minmax(0,1fr)] items-stretch',
++              'group relative mr-3 grid grid-cols-[min-content_minmax(0,1fr)_min-content] items-stretch',
+               row.flexClass,
+               rowSpacingClass(row.showsControl),
+               rowEdgeClass(sectionIndex, rowIndex)
+@@ -87,6 +87,19 @@
+               />
+             </div>
+           </AppInput>
++          <div
++            v-if="row.outputIndex !== undefined && nodeData"
++            class="-mr-3 flex items-center"
++          >
++            <OutputSlot
++              :slot-data="nodeData.outputs[row.outputIndex]"
++              :index="row.outputIndex"
++              :node-id
++              :node-type
++              :connected="isOutputConnected(row.outputIndex)"
++              dot-only
++            />
++          </div>
+           <GrowableRegionHandle
+             v-if="row.growable"
+             :name="row.widget.name"
+@@ -141,6 +154,15 @@ import { AdvancedWidgetRingKey } from '@/types/widgetTypes'
+ 
+ import GrowableRegionHandle from './GrowableRegionHandle.vue'
+ import InputSlot from './InputSlot.vue'
++import OutputSlot from './OutputSlot.vue'
++import { mirroredOutputIndices } from '@/renderer/extensions/vueNodes/utils/mirroredOutputs'
++import { useCanvasStore } from '@/renderer/core/canvas/canvasStore'
++import { useLinkStore } from '@/stores/linkStore'
++import type { NodeState } from '@comfyorg/graph-model/nodeState'
++import {
++  toOwningGraphId,
++  toRootGraphId
++} from '@comfyorg/graph-model/graphScopeId'
+ 
+ const SectionContents: FunctionalComponent = (_, { slots }) => slots.default?.()
+ SectionContents.inheritAttrs = false
+@@ -212,7 +234,8 @@ const {
+   canSelectInputs = false,
+   nodeId,
+   nodeTitle,
+-  syncLayout = true
++  syncLayout = true,
++  nodeData
+ } = defineProps<{
+   processedWidgets: WidgetGridItem[]
+   nodeType: string
+@@ -220,8 +243,34 @@ const {
+   nodeId?: NodeId
+   nodeTitle?: string
+   syncLayout?: boolean
++  nodeData?: NodeState
+ }>()
+ 
++const canvasStore = useCanvasStore()
++const linkStore = useLinkStore()
++
++const mirroredOutputs = computed(
++  () =>
++    new Map(
++      [...(nodeData ? mirroredOutputIndices(nodeData) : [])].map(
++        ([outputIndex, inputIndex]) => [inputIndex, outputIndex]
++      )
++    )
++)
++
++function isOutputConnected(index: number): boolean {
++  const graph = canvasStore.currentGraph
++  if (!graph || nodeId === undefined || !nodeData) return false
++  return linkStore.isOutputSlotConnected(
++    {
++      rootGraphId: toRootGraphId(graph.rootGraph.id),
++      owningGraphId: toOwningGraphId(nodeData.graphId)
++    },
++    nodeId,
++    index
++  )
++}
++
+ const body =
+   syncLayout && nodeId ? inject(vueNodeBodyKey, undefined) : undefined
+ const socketRow = {
+@@ -263,11 +312,13 @@ function fillsSpace(row: RawRow) {
+ function bodyItem(row: RawRow): BodyItem {
+   const key = row.widget.renderKey
+   const input = row.widget.slotMetadata?.index
+-  if (!row.showsControl) return { kind: 'socket', key, input }
++  const output = row.outputIndex
++  if (!row.showsControl) return { kind: 'socket', key, input, output }
+   return {
+     kind: 'control',
+     key,
+     input,
++    output,
+     growable: fillsSpace(row),
+     sizing: row.sizing,
+     userHeight: row.userHeight
+@@ -351,6 +402,9 @@ const rawRows = computed(() =>
+       {
+         ...rowKinds[kind],
+         widget,
++        outputIndex: widget.slotMetadata
++          ? mirroredOutputs.value.get(widget.slotMetadata.index)
++          : undefined,
+         selectable: canSelectInputs && !widget.disabled,
+         linked: !showsControl && widget.suppressedByConnection ? '' : undefined,
+         ...rowSizing(
+diff --git a/src/renderer/extensions/vueNodes/layout/vueNodeBodyLayout.test.ts b/src/renderer/extensions/vueNodes/layout/vueNodeBodyLayout.test.ts
+index 3579c65..9d33752 100644
+--- a/src/renderer/extensions/vueNodes/layout/vueNodeBodyLayout.test.ts
++++ b/src/renderer/extensions/vueNodes/layout/vueNodeBodyLayout.test.ts
+@@ -150,3 +150,35 @@ describe('layoutVueNodeBody', () => {
+     expect(layout.slack).toBe(70)
+   })
+ })
++
++describe('layoutVueNodeBody mirrored outputs', () => {
++  it('anchors an output on its widget row', () => {
++    const layout = layoutVueNodeBody(
++      200,
++      200,
++      [
++        { kind: 'slots', inputs: [0], outputs: [0] },
++        { kind: 'control', key: 'c', input: 1, output: 2, growable: false }
++      ],
++      DEFAULT_TOKENS
++    )
++
++    expect(layout.outputs).toEqual(
++      new Map([
++        [0, { x: 200, y: 14 }],
++        [2, { x: 200, y: 40 }]
++      ])
++    )
++  })
++
++  it('anchors an output on a socket-only row', () => {
++    const layout = layoutVueNodeBody(
++      200,
++      200,
++      [{ kind: 'socket', key: 's', input: 0, output: 1 }],
++      DEFAULT_TOKENS
++    )
++
++    expect(layout.outputs).toEqual(new Map([[1, { x: 200, y: 14 }]]))
++  })
++})
+diff --git a/src/renderer/extensions/vueNodes/layout/vueNodeBodyLayout.ts b/src/renderer/extensions/vueNodes/layout/vueNodeBodyLayout.ts
+index 3cd92af..d6147b4 100644
+--- a/src/renderer/extensions/vueNodes/layout/vueNodeBodyLayout.ts
++++ b/src/renderer/extensions/vueNodes/layout/vueNodeBodyLayout.ts
+@@ -25,12 +25,16 @@ interface SocketRow {
+   kind: 'socket'
+   key: string
+   input?: number
++  /** Output rendered on this row, when it mirrors the row's input. */
++  output?: number
+ }
+ 
+ interface ControlRow {
+   kind: 'control'
+   key: string
+   input?: number
++  /** Output rendered on this row, when it mirrors the row's input. */
++  output?: number
+   growable: boolean
+   sizing?: WidgetSizing
+   userHeight?: number
+@@ -147,8 +151,12 @@ function anchorsOf(
+     item.outputs.forEach((slot, i) =>
+       outputs.push([slot, { x: width - slotInset, y: center(i) }])
+     )
+-  } else if (item.kind !== 'media' && item.input !== undefined) {
+-    inputs.push([item.input, { x: slotInset, y: row.y + row.height / 2 }])
++  } else if (item.kind !== 'media') {
++    const center = row.y + row.height / 2
++    if (item.input !== undefined)
++      inputs.push([item.input, { x: slotInset, y: center }])
++    if (item.output !== undefined)
++      outputs.push([item.output, { x: width - slotInset, y: center }])
+   }
+   return { inputs, outputs }
+ }
+diff --git a/src/renderer/extensions/vueNodes/utils/mirroredOutputs.test.ts b/src/renderer/extensions/vueNodes/utils/mirroredOutputs.test.ts
+new file mode 100644
+index 0000000..9320d31
+--- /dev/null
++++ b/src/renderer/extensions/vueNodes/utils/mirroredOutputs.test.ts
+@@ -0,0 +1,44 @@
++import { describe, expect, it } from 'vitest'
++
++import { mirroredOutputIndices } from './mirroredOutputs'
++import type { NodeState } from '@comfyorg/graph-model/nodeState'
++
++function node(outputs: string[], inputs: string[]): NodeState {
++  return {
++    id: 'node',
++    type: 'Test',
++    inputs: inputs.map((name) => ({ name, type: 'STRING', widget: { name } })),
++    outputs: outputs.map((name) => ({ name, type: 'STRING' }))
++  } as unknown as NodeState
++}
++
++describe('mirroredOutputIndices', () => {
++  it('maps trailing outputs to the inputs they mirror', () => {
++    const result = mirroredOutputIndices(
++      node(['STRING', 'a', 'b'], ['a', 'b'])
++    )
++
++    expect(result).toEqual(
++      new Map([
++        [1, 0],
++        [2, 1]
++      ])
++    )
++  })
++
++  it('resolves numeric suffixes', () => {
++    const result = mirroredOutputIndices(node(['a', 'a_2'], ['a']))
++
++    expect(result).toEqual(new Map([[1, 0]]))
++  })
++
++  it('stops at the first output that mirrors nothing', () => {
++    const result = mirroredOutputIndices(node(['x', 'a'], ['a']))
++
++    expect(result).toEqual(new Map([[1, 0]]))
++  })
++
++  it('returns nothing when no output mirrors an input', () => {
++    expect(mirroredOutputIndices(node(['x'], ['a']))).toEqual(new Map())
++  })
++})
+diff --git a/src/renderer/extensions/vueNodes/utils/mirroredOutputs.ts b/src/renderer/extensions/vueNodes/utils/mirroredOutputs.ts
+new file mode 100644
+index 0000000..80f2398
+--- /dev/null
++++ b/src/renderer/extensions/vueNodes/utils/mirroredOutputs.ts
+@@ -0,0 +1,56 @@
++import type { NodeState } from '@comfyorg/graph-model/nodeState'
++
++/** Matches the "_2", "_3", ... suffix used to disambiguate output names. */
++const SUFFIX_PATTERN = /^(.*)_(\d+)$/
++
++/**
++ * Outputs that mirror one of the node's inputs.
++ *
++ * Node extensions that echo input values (for example "Output Values") append
++ * one output per input and name it after that input, adding a numeric suffix
++ * when the name is already used by a regular output.  Those outputs are a
++ * contiguous tail of {@link NodeState.outputs}, so this walks backwards from
++ * the last output and stops at the first one that is not a mirror.
++ *
++ * @returns output index → input index
++ */
++export function mirroredOutputIndices(nodeData: NodeState): Map<number, number> {
++  const { inputs, outputs } = nodeData
++  const result = new Map<number, number>()
++  if (!inputs?.length || !outputs?.length) return result
++
++  const usedInputs = new Set<number>()
++  for (let outputIndex = outputs.length - 1; outputIndex >= 0; outputIndex--) {
++    const output = outputs[outputIndex]
++    if (!output) break
++
++    const inputIndex = findInputIndex(inputs, output.name, usedInputs)
++    if (inputIndex === -1) break
++
++    usedInputs.add(inputIndex)
++    result.set(outputIndex, inputIndex)
++  }
++  return result
++}
++
++function findInputIndex(
++  inputs: NodeState['inputs'],
++  outputName: string | undefined,
++  usedInputs: Set<number>
++): number {
++  if (!outputName) return -1
++
++  for (const [index, input] of inputs.entries()) {
++    if (usedInputs.has(index)) continue
++    if (input?.name === outputName) return index
++  }
++
++  const match = SUFFIX_PATTERN.exec(outputName)
++  if (!match) return -1
++
++  for (const [index, input] of inputs.entries()) {
++    if (usedInputs.has(index)) continue
++    if (input?.name === match[1]) return index
++  }
++  return -1
++}
+-- 
+2.39.5
+

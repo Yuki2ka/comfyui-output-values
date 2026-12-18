@@ -153,6 +153,27 @@ the contiguous tail of `outputs` whose names are derived from input names
 (`name`, or `name_2`, `name_3`, … when the name was already taken).  Regular
 outputs that merely share a name with an input are not touched.
 
+A value output that mirrors a **plain** (non-widget) input sits in the slot
+block, on the same row as the node's own outputs.  The regular outputs are
+therefore moved below those value outputs (still above the widget rows), so
+the two columns do not overlap.  Regular outputs whose position the node
+defines itself are left alone.
+
+### 2.7 Nodes 2.0 (Vue renderer)
+
+The Vue node renderer ignores `slot.pos`: it renders outputs as a DOM column
+at the top of the body and derives link endpoints from `layoutVueNodeBody`,
+which only stacks outputs.  Both the dots and the anchors have to change
+together, and neither is reachable from a custom-node extension, so this
+cannot be fixed from the custom node.
+
+`docs/upstream/vue-nodes-mirrored-output-rows.patch` is the corresponding
+change for ComfyUI_frontend: body rows can carry an `output` index, an output
+that mirrors a widget input is rendered on that widget's row, and the slot
+block orders outputs so that an output mirroring a plain input sits on its
+input's row (regular outputs below).  The patch is based on frontend v1.62.3
+and passes the Vue-node test suite (127 files / 1762 tests).
+
 ## 3. Alternatives considered
 
 ### A. Fork ComfyUI / patch the core (rejected)
@@ -237,6 +258,7 @@ Custom node folders are loaded alphabetically. This package sorts as
 | 6. Tests | done | fakes for both APIs, contract tests, optional real-ComfyUI integration test |
 | 7. Documentation | done | README, development plan, API-format example |
 | 8. Socket layout | done | JavaScript extension that aligns each value output with its input row |
+| 9. Nodes 2.0 | patch ready | upstream ComfyUI_frontend patch in `docs/upstream/` |
 
 ## 6. Risks and mitigations
 
